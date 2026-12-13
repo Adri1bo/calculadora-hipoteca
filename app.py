@@ -1,12 +1,11 @@
 import streamlit as st
 import pandas as pd
-import numpy as np
 import plotly.graph_objects as go
 
 # Configuració de la pàgina
 st.set_page_config(page_title="Simulador d'Hipoteca Avançat", layout="wide")
 st.title("📊 Simulador d'Hipoteca amb Avançaments de Capital")
-st.write("Simula la teva hipoteca i descobreix quant estalvies fent pagaments extraordinaris el mes 12 dels primers 10 anys.")
+st.write("Simula la teva hipoteca i descobreix quant estalvies fent pagaments extraordinaris per reduir termini o quota.")
 
 # ---------------------------------------------------------
 # BARRA LATERAL - ENTRADA DE DADES
@@ -18,21 +17,42 @@ interes_anual = st.sidebar.number_input("Interès anual (%)", min_value=0.0, val
 total_mesos = st.sidebar.number_input("Nombre de mesos a pagar", min_value=12, value=360, step=12)
 
 st.sidebar.header("💰 Avançaments de Capital")
-avancament_anual = st.sidebar.number_input("Import de l'avançament anual (€)", min_value=0, value=5000, step=500)
-st.sidebar.info("Aquest import s'aplicarà el mes 12 de cada any durant els primers 10 anys (o fins a amortitzar el deute) per reduir el termini.")
+
+tipus_amortitzacio = st.sidebar.radio(
+    "Objectiu de l'avançament:",
+    ["Reduir termini (mantenir quota)", "Reduir quota (mantenir termini)"]
+)
+
+frequencia = st.sidebar.radio(
+    "Freqüència de l'aportació:",
+    ["Anual (mes 12)", "Mensual (cada mes)"]
+)
+
+import_avancament = st.sidebar.number_input("Import de cada avançament (€)", min_value=0, value=5000 if frequencia == "Anual (mes 12)" else 400, step=100)
+
+max_anys = max(1, total_mesos // 12)
+anys_limit = st.sidebar.slider(
+    "Durant quants anys faràs avançaments?",
+    min_value=1,
+    max_value=max_anys,
+    value=min(10, max_anys)
+)
 
 # ---------------------------------------------------------
 # LÒGICA DE CÀLCUL
 # ---------------------------------------------------------
 interes_mensual = interes_anual / 12
 
-# 1. Escenari Inicial (Sense Avançaments)
-# Quota mensual constant (Fórmula de l'amortització francesa)
-if interes_mensual > 0:
-    quota_mensual_inicial = capital_inicial * (interes_mensual * (1 + interes_mensual)**total_mesos) / ((1 + interes_mensual)**total_mesos - 1)
-else:
-    quota_mensual_inicial = capital_inicial / total_mesos
+def calcular_quota(capital, interes_m, mesos):
+    if mesos <= 0:
+        return 0
+    if interes_m > 0:
+        return capital * (interes_m * (1 + interes_m)**mesos) / ((1 + interes_m)**mesos - 1)
+    return capital / mesos
 
+quota_mensual_inicial = calcular_quota(capital_inicial, interes_mensual, total_mesos)
+
+# 1. Escenari Inicial (Sense Avançaments)
 saldo_sense = capital_inicial
 dades_sense = []
 total_interessos_sense = 0
@@ -45,16 +65,13 @@ for mes in range(1, total_mesos + 1):
     
     if saldo_sense < capital_mes:
         capital_mes = saldo_sense
-        quota_real = capital_mes + interes_mes
-    else:
-        quota_real = quota_mensual_inicial
         
     saldo_sense -= capital_mes
     total_interessos_sense += interes_mes
     
     dades_sense.append({
         "Mes": mes,
-        "Saldo Pendent (Sense)": max(0, saldo_sense),
+        "Saldo Pendent (Sense)": max(0.0, saldo_sense),
         "Interès Pagat (Sense)": interes_mes,
         "Capital Pagat (Sense)": capital_mes
     })
@@ -62,59 +79,68 @@ for mes in range(1, total_mesos + 1):
 df_sense = pd.DataFrame(dades_sense)
 total_pagat_sense = capital_inicial + total_interessos_sense
 
-# 2. Escenari Amb Avançaments (Mantenint la quota, reduint el termini)
+# 2. Escenari Amb Avançaments
 saldo_amb = capital_inicial
+quota_actual = quota_mensual_inicial
 dades_amb = []
 total_interessos_amb = 0
 mesos_reals_amb = 0
 
 for mes in range(1, total_mesos + 1):
-    if saldo_amb <= 0:
+    if saldo_amb <= 0.01:  # Marge per evitar decimals residuals infinits
         break
         
     mesos_reals_amb += 1
     interes_mes = saldo_amb * interes_mensual
-    capital_mes = quota_mensual_inicial - interes_mes
+    capital_mes = quota_actual - interes_mes
     
     # Comprovar si el deute és menor que la quota ordinària
-    if saldo_amb < capital_mes:
+    if saldo_amb <= capital_mes:
         capital_mes = saldo_amb
         saldo_amb = 0
         total_interessos_amb += interes_mes
         dades_amb.append({
             "Mes": mes,
-            "Saldo Pendent (Amb)": 0,
+            "Quota Mensual": capital_mes + interes_mes,
+            "Saldo Pendent (Amb)": 0.0,
             "Interès Pagat (Amb)": interes_mes,
             "Capital Pagat (Amb)": capital_mes,
-            "Avançament": 0
+            "Avançament": 0.0
         })
         break
         
     saldo_amb -= capital_mes
     total_interessos_amb += interes_mes
-    extra_aplicat = 0
+    extra_aplicat = 0.0
     
-    # Aplicar avançament el mes 12 de cada any durant els primers 10 anys
-    anys_actuals = (mes - 1) // 12 + 1
-    if mes % 12 == 0 and anys_actuals <= 10 and saldo_amb > 0:
-        if saldo_amb < avancament_anual:
+    # Comprovar si toca aplicar avançament segons els anys i la freqüència
+    any_actual = (mes - 1) // 12 + 1
+    toca_avancament = (frequencia == "Mensual (cada mes)") or (frequencia == "Anual (mes 12)" and mes % 12 == 0)
+    
+    if any_actual <= anys_limit and toca_avancament and saldo_amb > 0 and import_avancament > 0:
+        if saldo_amb <= import_avancament:
             extra_aplicat = saldo_amb
             saldo_amb = 0
         else:
-            extra_aplicat = avancament_anual
+            extra_aplicat = import_avancament
             saldo_amb -= extra_aplicat
+            
+        # Si l'objectiu és reduir quota, recalculem la quota pels mesos restants
+        if tipus_amortitzacio == "Reduir quota (mantenir termini)" and saldo_amb > 0:
+            mesos_restants = total_mesos - mes
+            quota_actual = calcular_quota(saldo_amb, interes_mensual, mesos_restants)
             
     dades_amb.append({
         "Mes": mes,
-        "Saldo Pendent (Amb)": max(0, saldo_amb),
+        "Quota Mensual": quota_actual,
+        "Saldo Pendent (Amb)": max(0.0, saldo_amb),
         "Interès Pagat (Amb)": interes_mes,
         "Capital Pagat (Amb)": capital_mes,
         "Avançament": extra_aplicat
     })
 
 df_amb = pd.DataFrame(dades_amb)
-# El total pagat inclou el capital inicial, els interessos i els avançaments fets
-total_avancaments_fets = df_amb["Avançament"].sum() if not df_amb.empty else 0
+total_avancaments_fets = df_amb["Avançament"].sum() if not df_amb.empty else 0.0
 total_pagat_amb = capital_inicial + total_interessos_amb
 
 # ---------------------------------------------------------
@@ -123,7 +149,7 @@ total_pagat_amb = capital_inicial + total_interessos_amb
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.metric(label="Quota Mensual Ordinària", value=f"{quota_mensual_inicial:,.2f} €")
+    st.metric(label="Quota Mensual Inicial", value=f"{quota_mensual_inicial:,.2f} €")
     st.metric(label="Termini Inicial", value=f"{total_mesos} mesos ({total_mesos/12:.1f} anys)")
 
 with col2:
@@ -131,15 +157,42 @@ with col2:
     st.metric(label="Total interessos inicials", value=f"{total_interessos_sense:,.2f} €")
 
 with col3:
-    st.metric(label="Total AMB Avançaments", value=f"{total_pagat_amb:,.2f} €", delta=f"-{(total_pagat_sense - total_pagat_amb):,.2f} €", delta_color="inverse")
-    anys_estalviats = (total_mesos - mesos_reals_amb) / 12
-    st.metric(label="Nou Termini (Amb Avançaments)", value=f"{mesos_reals_amb} mesos", delta=f"-{anys_estalviats:.1f} anys", delta_color="inverse")
+    st.metric(
+        label="Total AMB Avançaments", 
+        value=f"{total_pagat_amb:,.2f} €", 
+        delta=f"-{(total_pagat_sense - total_pagat_amb):,.2f} € estalviats", 
+        delta_color="inverse"
+    )
+    
+    if tipus_amortitzacio == "Reduir termini (mantenir quota)":
+        anys_estalviats = (total_mesos - mesos_reals_amb) / 12
+        st.metric(
+            label="Nou Termini", 
+            value=f"{mesos_reals_amb} mesos", 
+            delta=f"-{anys_estalviats:.1f} anys", 
+            delta_color="inverse"
+        )
+    else:
+        quota_final = df_amb["Quota Mensual"].iloc[-2] if len(df_amb) > 1 else quota_actual
+        reduccio_quota = quota_mensual_inicial - quota_final
+        st.metric(
+            label="Quota Mensual Final", 
+            value=f"{quota_final:,.2f} €", 
+            delta=f"-{reduccio_quota:,.2f} €/mes", 
+            delta_color="inverse"
+        )
 
+st.caption(f"💡 Has aportat un total de **{total_avancaments_fets:,.2f} €** en avançaments extraordinaris.")
 st.markdown("---")
 st.subheader("📈 Comparativa de l'Evolució del Deute Pendent")
 
 # Merge de dades per al gràfic
-df_grafic = pd.merge(df_sense[['Mes', 'Saldo Pendent (Sense)']], df_amb[['Mes', 'Saldo Pendent (Amb)']], on='Mes', how='outer').fillna(0)
+df_grafic = pd.merge(
+    df_sense[['Mes', 'Saldo Pendent (Sense)']], 
+    df_amb[['Mes', 'Saldo Pendent (Amb)']], 
+    on='Mes', 
+    how='outer'
+).fillna(0)
 
 # Crear gràfic interactiu amb Plotly
 fig = go.Figure()
@@ -155,6 +208,15 @@ fig.update_layout(
 
 st.plotly_chart(fig, use_container_width=True)
 
-# Taula detallada opcional
+# Taula detallada opcional amb format net
 if st.checkbox("Mostra la taula de dades detallada"):
-    st.dataframe(df_amb)
+    st.dataframe(
+        df_amb.style.format({
+            "Quota Mensual": "{:,.2f} €",
+            "Saldo Pendent (Amb)": "{:,.2f} €",
+            "Interès Pagat (Amb)": "{:,.2f} €",
+            "Capital Pagat (Amb)": "{:,.2f} €",
+            "Avançament": "{:,.2f} €"
+        }),
+        use_container_width=True
+    )
