@@ -23,12 +23,28 @@ tipus_amortitzacio = st.sidebar.radio(
     ["Reduir termini (mantenir quota)", "Reduir quota (mantenir termini)"]
 )
 
+# Opció d'aportació incremental només visible quan es redueix quota
+aportacio_incremental = False
+if tipus_amortitzacio == "Reduir quota (mantenir termini)":
+    aportacio_incremental = st.sidebar.checkbox(
+        "🔄 Reinvertir l'estalvi de la quota (Efecte bola de neu)",
+        value=True,
+        help="Suma el que baixa la teva quota mensual a la següent aportació extra per mantenir el mateix esforç total cada mes."
+    )
+
 frequencia = st.sidebar.radio(
     "Freqüència de l'aportació:",
-    ["Anual (mes 12)", "Mensual (cada mes)"]
+    ["Mensual (cada mes)", "Anual (mes 12)"]
 )
 
-import_avancament = st.sidebar.number_input("Import de cada avançament (€)", min_value=0, value=5000 if frequencia == "Anual (mes 12)" else 400, step=100)
+# Valors per defecte: 200€ mensuals / 2400€ anuals
+valor_defecte = 200 if frequencia == "Mensual (cada mes)" else 2400
+import_avancament = st.sidebar.number_input(
+    "Import base de cada avançament (€)", 
+    min_value=0, 
+    value=valor_defecte, 
+    step=50
+)
 
 max_anys = max(1, total_mesos // 12)
 anys_limit = st.sidebar.slider(
@@ -85,9 +101,10 @@ quota_actual = quota_mensual_inicial
 dades_amb = []
 total_interessos_amb = 0
 mesos_reals_amb = 0
+estalvi_acumulat_anual = 0.0 # Per acumular l'estalvi de quota si la freqüència és anual
 
 for mes in range(1, total_mesos + 1):
-    if saldo_amb <= 0.01:  # Marge per evitar decimals residuals infinits
+    if saldo_amb <= 0.01:
         break
         
     mesos_reals_amb += 1
@@ -113,16 +130,33 @@ for mes in range(1, total_mesos + 1):
     total_interessos_amb += interes_mes
     extra_aplicat = 0.0
     
+    # Calculem quant ens hem estalviat aquest mes respecte a la quota original
+    estalvi_quota_mes = max(0.0, quota_mensual_inicial - quota_actual)
+    estalvi_acumulat_anual += estalvi_quota_mes
+    
     # Comprovar si toca aplicar avançament segons els anys i la freqüència
     any_actual = (mes - 1) // 12 + 1
     toca_avancament = (frequencia == "Mensual (cada mes)") or (frequencia == "Anual (mes 12)" and mes % 12 == 0)
     
     if any_actual <= anys_limit and toca_avancament and saldo_amb > 0 and import_avancament > 0:
-        if saldo_amb <= import_avancament:
+        # Calculem l'aportació total (base + estalvi reinvertit si aplica)
+        aportacio_total = float(import_avancament)
+        
+        if tipus_amortitzacio == "Reduir quota (mantenir termini)" and aportacio_incremental:
+            if frequencia == "Mensual (cada mes)":
+                aportacio_total += estalvi_quota_mes
+            else:
+                aportacio_total += estalvi_acumulat_anual
+                
+        # Reiniciem l'acumulador anual després d'aplicar-lo
+        if frequencia == "Anual (mes 12)":
+            estalvi_acumulat_anual = 0.0
+            
+        if saldo_amb <= aportacio_total:
             extra_aplicat = saldo_amb
             saldo_amb = 0
         else:
-            extra_aplicat = import_avancament
+            extra_aplicat = aportacio_total
             saldo_amb -= extra_aplicat
             
         # Si l'objectiu és reduir quota, recalculem la quota pels mesos restants
@@ -182,7 +216,7 @@ with col3:
             delta_color="inverse"
         )
 
-st.caption(f"💡 Has aportat un total de **{total_avancaments_fets:,.2f} €** en avançaments extraordinaris.")
+st.caption(f"💡 Has aportat un total de **{total_avancaments_fets:,.2f} €** en avançaments extraordinaris (incloent-hi l'estalvi reinvertit si està activat).")
 st.markdown("---")
 st.subheader("📈 Comparativa de l'Evolució del Deute Pendent")
 
